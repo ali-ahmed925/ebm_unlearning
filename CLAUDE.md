@@ -2,114 +2,120 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project
+## Project Overview
 
-Machine unlearning for label-conditioned Energy-Based Models (EBMs). The goal is to make a pretrained EBM selectively "forget" a class by reshaping its energy landscape — without retraining from scratch.
+This project implements **machine unlearning for label-conditioned Energy-Based Models (EBMs)**. The goal is to selectively "forget" a class from a pretrained EBM by reshaping the energy landscape — increasing energy (lowering probability) for forget-set samples while preserving energy structure for the retain set.
 
-All code lives in `ebm_unlearning/`. See `ebm_unlearning/CLAUDE.md` for deep internals.
-
-## Setup
+## Environment Setup
 
 ```bash
-cd ebm_unlearning
 pip install -r requirements.txt
 ```
 
-`protobuf` is pinned to `3.20.3` due to a TensorBoard 2.16 incompatibility.
+Key dependencies: PyTorch 2.5.1, torchvision 0.20.1, TensorBoard 2.16.2. `protobuf` is pinned to `3.20.3` due to a TensorBoard 2.16 incompatibility.
 
-## Pipeline
+## Running the Pipeline
 
-All hyperparameters are centralized in `configs/config.yaml` (CIFAR-100 default) or `configs/config_domainnet.yaml`.
+**All hyperparameters** are centralized in `configs/config.yaml`. The primary workflow uses Jupyter notebooks in order:
 
-**CIFAR / MNIST workflow** — run notebooks in order:
-```
-notebooks/01_data_setup.ipynb        # download datasets
-notebooks/02_ebm_pretraining.ipynb   # train EBM → outputs/checkpoints/ebm_pretrained.pt
-notebooks/03_unlearning.ipynb        # unlearn forget class → ebm_unlearned.pt
-notebooks/04_evaluation.ipynb        # accuracy + energy gap metrics
-notebooks/05_additional_experiments.ipynb
-```
+1. `notebooks/01_data_setup.ipynb` — Download and verify MNIST/CIFAR-10/CIFAR-100
+2. `notebooks/02_ebm_pretraining.ipynb` — Pretrain EBM on full dataset
+3. `notebooks/03_unlearning.ipynb` — Unlearn the forget class
+4. `notebooks/04_evaluation.ipynb` — Evaluate accuracy and energy gaps
+5. `notebooks/05_additional_experiments.ipynb` — Extended experiments
+6. `notebooks/06_domainnet_pretraining.ipynb` — Pretrain on DomainNet (10-class, multi-domain)
+7. `notebooks/07_domainnet_unlearning.ipynb` — Unlearn on DomainNet (cross-domain generalization)
 
-**DomainNet workflow:**
-```
-notebooks/06_domainnet_pretraining.ipynb   # → ebm_pretrained_domainnet.pt
-notebooks/07_domainnet_unlearning.ipynb    # → ebm_unlearned_domainnet_*.pt
-```
-
-**TensorBoard:**
+**TensorBoard** (logs written by notebooks):
 ```bash
 tensorboard --logdir outputs/tensorboard
 ```
 
-## CLI Evaluation Scripts
-
-All scripts run from `ebm_unlearning/`.
-
-**CIFAR-10:**
+**CLI evaluation scripts** (standalone, each takes `--checkpoint`, `--dataset`, `--forget-label`):
 ```bash
-python eval_pretrained_ebm.py    --checkpoint outputs/checkpoints/ebm_pretrained.pt    --dataset cifar10 --forget-label 0
-python eval_unlearned_ebm.py     --checkpoint outputs/checkpoints/ebm_unlearned.pt     --dataset cifar10 --forget-label 0
-python eval_classification_ebm.py --checkpoint outputs/checkpoints/ebm_unlearned.pt   --dataset cifar10 --forget-label 0
-```
+# CIFAR-10
+python eval_pretrained_ebm.py --checkpoint outputs/checkpoints/ebm_pretrained.pt --dataset cifar10 --forget-label 0
+python eval_unlearned_ebm.py  --checkpoint outputs/checkpoints/ebm_unlearned.pt  --dataset cifar10 --forget-label 0
+python eval_classification_ebm.py --checkpoint outputs/checkpoints/ebm_unlearned.pt --dataset cifar10 --forget-label 0
 
-**CIFAR-100** (needs `--num-classes 100 --backbone resnet18`):
-```bash
-python eval_classification_ebm.py \
-  --checkpoint outputs/checkpoints/ebm_pretrained_cifar100.pt \
+# CIFAR-100 (requires --num-classes 100 --backbone resnet18)
+python eval_classification_ebm.py --checkpoint outputs/checkpoints/ebm_pretrained_cifar100.pt \
   --dataset cifar100 --num-classes 100 --backbone resnet18 --forget-label 11
-```
 
-**DomainNet** (10-class subset; tiger is the default forget target).
-
-> **Label indices are alphabetical.** `DomainNetSubset` does `sorted(classes)`, so the
-> forget label is the index in the *sorted* class list, not the position in
-> `EXPERIMENT_CLASSES`. Tiger = **7** in the 10-class subset and **23** in the 26-class
-> subset. Passing `--forget-label 0` targets airplane.
-
-```bash
-# All domains
-python eval_classification_ebm.py \
-  --checkpoint outputs/checkpoints/ebm_pretrained_domainnet.pt \
+# DomainNet (10-class; add --domain sketch to filter by domain, --filter-class-name tiger to filter by class)
+#
+# IMPORTANT: DomainNetSubset sorts classes alphabetically (src/data/domainnet.py:54),
+# so the forget label is the index in sorted(classes), NOT the position in the
+# EXPERIMENT_CLASSES list. For the 10-class subset tiger = 7 (0 would be airplane).
+# For the 26-class subset (configs/config_domainnet_subset.yaml) tiger = 23.
+python eval_classification_ebm.py --checkpoint outputs/checkpoints/ebm_pretrained_domainnet.pt \
   --dataset domainnet --num-classes 10 --backbone resnet18 --forget-label 7
-
-# Single domain (real | sketch | clipart | painting)
-python eval_classification_ebm.py \
-  --checkpoint outputs/checkpoints/ebm_unlearned_domainnet_tiger_sketch.pt \
-  --dataset domainnet --domain sketch --num-classes 10 --backbone resnet18 --forget-label 7
-
-# Single class
-python eval_classification_ebm.py \
-  --checkpoint outputs/checkpoints/ebm_unlearned_domainnet_tiger_sketch.pt \
-  --dataset domainnet --filter-class-name tiger --num-classes 10 --backbone resnet18 --forget-label 7
 ```
 
-## Analysis Tools
-
+**Analysis tools:**
 ```bash
-# PCA subspace overlap between forget class and a visually similar retain class (uses CLIP ViT-B/32)
-python check_similarity.py
-
-# Prediction distribution across classes before/after unlearning
-python check_prediction_distribution.py
+python check_similarity.py              # PCA subspace overlap between classes (uses CLIP ViT-B/32)
+python check_prediction_distribution.py # Prediction distribution across classes
 ```
 
-## Architecture Summary
+Checkpoints and logs are written to `outputs/`.
 
-**Core idea:** `E(x, y)` → scalar; inference = `argmin_y E(x, y)`. Unlearning pushes `E(forget_image, correct_label)` high while anchoring retain-set energies to the pretrained model.
+## Architecture
 
-**Model** (`src/models/ebm.py`): `f(x) * e(y)` bilinear interaction, energy head → scalar. Backbones: `conv` (lightweight) or `resnet18` (ImageNet pretrained, partial stage freezing).
+### Core Concept
 
-**Unlearning losses** (`src/losses/`):
+- An EBM `E(x, y)` assigns a scalar energy to each (image, label) pair. Lower energy = higher probability.
+- **Inference** (no labels): `ŷ = argmin_y E(x, y)` — prediction is the label with lowest energy.
+- **Unlearning**: freeze the pretrained model; train a copy to increase energy for forget-set samples and preserve energy for retain-set samples.
 
-| Loss | Purpose |
-|------|---------|
-| `forget.py` | Margin contrastive — push forget-set energy up |
-| `retain.py` | Normalized MSE vs. frozen pretrained — preserve retain energy |
-| `margin.py` | Softplus — enforce `E(retain) > E(forget)` globally |
-| `energy_reg.py` | L2 reg — prevent unbounded energy growth |
+### Model (`src/models/ebm.py`)
 
-Combined: `L = λ_f·L_forget + λ_r·L_retain + λ_m·L_margin + λ_e·L_energy`
+`EnergyModel` supports two backbones (`conv` or `resnet18`). Image features are combined with a learned label embedding by **element-wise product** (not concatenation), then passed through a `Linear(embed_dim, 1)` energy head:
 
-**DomainNet** (`src/data/domainnet.py`): 10-class subset (`EXPERIMENT_CLASSES`; tiger = index 0). Supports 4 domains (real/sketch/clipart/painting). Domain labels stored for domain-aware splitting; cross-domain generalization is the key research question.
+```
+E(x, y) = W · (f(x) ⊙ e_y) + b
+```
 
-**Chunked label sweep**: `y_chunk` / `neg_chunk` parameters control batch size during the argmin sweep to avoid OOM on large label spaces (important for CIFAR-100 with 100 classes).
+i.e. a bilinear form with a diagonal interaction matrix. ResNet variant supports partial freezing of early stages.
+
+A useful consequence: energies for *all* labels factor as `f(x) @ (W ⊙ e)ᵀ + b`, so a full label sweep costs one backbone pass per image rather than one per (image, label) pair. `src/evaluation/locality.py:all_class_energies` uses this; the older `classification.predict_argmin_energy` does the naive replication and is `num_classes` times slower.
+
+### Training (`src/training/`)
+
+- **`pretrain.py`** (`PretrainConfig`, `pretrain_ebm()`): Supervised energy contrast loss with K negative label samples per positive. Uses a shifting trick to guarantee `y_neg ≠ y_true`. Supports early stopping, validation, and checkpoint saving.
+- **`unlearn.py`** (`UnlearnConfig`, `unlearn()`): Cycles through forget and retain loaders continuously. Pretrained model is **frozen**; only the unlearned model's weights are updated. Tracks MIA proxy metrics during training.
+
+### Loss Functions (`src/losses/`)
+
+All four unlearning losses are combined via configurable weights (`LossWeights` in `total.py`):
+
+| Loss | File | Purpose |
+|------|------|---------|
+| `forget_loss` | `forget.py` | Margin contrastive — push forget-set energy **up** |
+| `retain_loss` | `retain.py` | Normalized MSE vs. pretrained — preserve retain-set energy |
+| `margin_loss` | `margin.py` | Softplus penalty — enforce `E(retain) > E(forget)` globally |
+| `energy_l2` | `energy_reg.py` | L2 regularization — prevent unbounded energy growth |
+
+Total: `L = λ_f·L_forget + λ_r·L_retain + λ_m·L_margin + λ_e·L_energy`
+
+### Data (`src/data/`)
+
+- **`dataset.py`**: Loads MNIST, CIFAR-10, or CIFAR-100 with correct normalization. `IndexedSubset` preserves original dataset indices.
+- **`split.py`**: Splits by forget class into forget/retain sets, then each into train/holdout (default 80/20).
+- **`domainnet.py`**: 10-class DomainNet subset (`EXPERIMENT_CLASSES`; tiger = index 0). Supports 4 domains (real/sketch/clipart/painting). `domain_labels` tensor enables domain-aware splitting for cross-domain generalization experiments.
+
+### Evaluation (`src/evaluation/`)
+
+`evaluate_classification()` in `classification.py` computes overall accuracy, per-class accuracy, confusion matrix, and separately reports forget-class vs. retain-class accuracy.
+
+### Utilities (`src/utils/`)
+
+- **`tracking.py`**: Pluggable tracker interface with `TensorBoardTracker`, `WandbTracker`, and `NullTracker`.
+- **`seed.py`**: Seed management (uses CPU-based `torch.Generator` for reproducibility).
+
+## Implementation Notes
+
+- **Chunked computation**: Batched negative label operations support `neg_chunk`/`y_chunk` parameters to avoid OOM on large label spaces.
+- **Retain loss normalization**: Divides MSE by mean `|E_pretrained|` to prevent scale drift when energies grow large.
+- **Three complementary margin mechanisms**: `forget_loss` (per-sample contrastive), `retain_loss` (anchor to pretrained), and `margin_loss` (global separation) work together — tuning one weight affects the others.
+- **Generator seeding**: Negative label sampling uses a seeded CPU generator passed through the call stack for reproducibility.
